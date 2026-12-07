@@ -69,7 +69,7 @@ export const subscriptions = pgTable("subscriptions", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [index("subscriptions_client_idx").on(t.clientId), uniqueIndex("subscriptions_unique").on(t.clientId, t.channel, t.scope, t.target)]);
 
-/** Delivery queue + audit log. dedupe_key guarantees at-most-once per (subscription, event). */
+/** Delivery queue + audit log. dedupe_key allows one row per subscription and event. */
 export const deliveryEvents = pgTable("delivery_events", {
   id: serial("id").primaryKey(),
   subscriptionId: uuid("subscription_id").notNull(),
@@ -78,8 +78,9 @@ export const deliveryEvents = pgTable("delivery_events", {
   title: text("title").notNull(),
   body: text("body").notNull(),
   dedupeKey: text("dedupe_key").notNull(),
-  status: text("status").notNull().default("queued"), // queued | sent | failed | skipped
+  status: text("status").notNull().default("queued"), // queued | processing | sent | failed | skipped
   attempts: integer("attempts").notNull().default(0),
+  leaseUntil: timestamp("lease_until", { withTimezone: true }),
   lastError: text("last_error"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   sentAt: timestamp("sent_at", { withTimezone: true }),

@@ -6,6 +6,7 @@ import { SearchPalette } from "./SearchPalette";
 import { SettingsPanel } from "./SettingsPanel";
 import { PerfPanel } from "./PerfPanel";
 import { VoicePanel } from "@/components/voice/VoicePanel";
+import { useObserver } from "@/lib/store/observer";
 import { useApp, useView } from "@/lib/store/app";
 import { useAudioSystem } from "@/lib/audio/useAudio";
 
@@ -18,7 +19,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const reduced = useApp((s) => s.reducedMotion);
   const hideUi = useView((s) => s.hideUi);
   useAudioSystem();
-  useEffect(() => { useApp.persist.rehydrate(); }, []);
+  useEffect(() => { useObserver.getState().restore(); useApp.persist?.rehydrate(); }, []);
   useEffect(() => {
     const sys = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     document.documentElement.classList.toggle("reduce-motion", reduced || sys);

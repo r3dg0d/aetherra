@@ -24,7 +24,7 @@ This is an honest list of what is partial, stubbed or missing in this build.
   - Library search relevance depends on NASA's metadata. Curated queries can still return spacecraft-processing photos.
   - Library dates are record dates, not always acquisition dates.
   - No LROC catalogue, direct JunoCam feed or Chang'e data.
-- **Sky**: no atmospheric refraction, light pollution or deep-sky objects. Stars go to magnitude 6 only.
+- **Sky**: no atmospheric refraction, light pollution, or deep-sky rendering in the planetarium. A separate four-target offline starter planner provides reference points, not imagery or a complete catalog. Stars go to magnitude 6 only.
 - **Mobile**: Playwright-audited at 390x844, 412x915 and 820x1180, with touch controls, bottom sheets and 44 px targets. Auto quality starts phones on Low. The audit couldn't run on real devices (no device farm here), so real-GPU frame rates are unmeasured.
 - **Cloud layer**: a static NASA Blue Marble composite. It isn't live or current weather. Use the GIBS layers in EARTH for daily imagery.
 - **Milky Way**: procedural and artistic. Its position is real (galactic plane and centre), but structure and brightness are stylised.

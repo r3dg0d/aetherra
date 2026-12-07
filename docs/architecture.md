@@ -10,7 +10,7 @@ components/<mode>/*                              │                        circ
   Web Worker: workers/sgp4.worker.ts             │                        stale-on-error)
 lib/astro, lib/orbit, lib/ascent (pure TS)       │            core/envelope (data class + staleness)
 lib/store (Zustand: time, app, view)             ▼
-public/sw.js (push / notificationclick)       server/db (Drizzle: Postgres or PGlite fallback)
+public/sw.js (push / opt-in twilight cache)       server/db (Drizzle: Postgres or PGlite fallback)
                                               instrumentation.ts → 60 s scheduler tick
 ```
 

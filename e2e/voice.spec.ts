@@ -1,5 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
-import { collectErrors, horizontalOverflow, smallTargets } from "./helpers";
+import { installOfflineSmokeFixtures, collectErrors, horizontalOverflow, smallTargets } from "./helpers";
+
+test.beforeEach(({ page }) => installOfflineSmokeFixtures(page));
 
 const FAKE_RECOGNITION = () => {
   class FakeRecognition {

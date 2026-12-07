@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
+import { eq } from "drizzle-orm";
 import { normalizeLl2, splitOperatorAndCustomers, Ll2LaunchSchema } from "@/providers/launches/normalize";
 import { detectChanges, describeChange } from "@/providers/launches/changeDetector";
 import { ingestLaunches, queryLaunches, takeQuota } from "@/providers/launches/repository";
@@ -164,6 +165,111 @@ describe("persistence, rescheduling and notification dedupe (PGlite)", () => {
     expect(await takeQuota(db, "q", 3, t)).toBe(false);
     expect(await takeQuota(db, "q", 3, at("2026-10-01T01:00:01Z"))).toBe(true);
   });
+
+  it("claims each delivery only once while another worker is sending it", async () => {
+    const sub = await subscribe(db, {
+      clientId: CLIENT, channel: "webpush", scope: "all", leadMinutes: [10], notifyChanges: false,
+      push: { endpoint: "https://push.example.test/fixture", keys: { p256dh: "fixture", auth: "fixture" } },
+    });
+    const launch = withNet(base, "2026-11-01T12:00:00.000Z", { netPrecision: "Second", statusAbbrev: "Go" });
+    expect(await enqueueReminders(db, [launch], Date.parse("2026-11-01T11:51:00Z"))).toBe(1);
+
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const first = processQueue(db, async () => {
+      started.resolve();
+      await release.promise;
+      return { ok: true };
+    });
+    await started.promise;
+    let duplicateCalls = 0;
+    try {
+      await expect(processQueue(db, async () => {
+        duplicateCalls++;
+        return { ok: true };
+      })).resolves.toEqual({ processed: 0, sent: 0 });
+    } finally {
+      release.resolve();
+      await first;
+    }
+    expect(duplicateCalls).toBe(0);
+    const [event] = await db.select().from(deliveryEvents);
+    expect(event).toMatchObject({ subscriptionId: sub.id, status: "sent", attempts: 1 });
+    expect(await db.select().from(inbox)).toHaveLength(1);
+  });
+
+  it("reclaims an expired attempt and discards the old worker's late result", async () => {
+    const sub = await subscribe(db, {
+      clientId: CLIENT, channel: "webpush", scope: "all", leadMinutes: [10], notifyChanges: false,
+      push: { endpoint: "https://push.example.test/fixture", keys: { p256dh: "fixture", auth: "fixture" } },
+    });
+    const launch = withNet(base, "2026-11-01T12:00:00.000Z", { netPrecision: "Second", statusAbbrev: "Go" });
+    await enqueueReminders(db, [launch], Date.parse("2026-11-01T11:51:00Z"));
+    const [event] = await db.select().from(deliveryEvents);
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const first = processQueue(db, async () => {
+      started.resolve();
+      await release.promise;
+      return { ok: false, gone: true, error: "stale 410" };
+    });
+    await started.promise;
+    try {
+      await db.update(deliveryEvents).set({ leaseUntil: at("2000-01-01T00:00:00Z") })
+        .where(eq(deliveryEvents.id, event.id));
+      expect(await processQueue(db, async () => ({ ok: true }))).toEqual({ processed: 1, sent: 1 });
+    } finally {
+      release.resolve();
+      await first;
+    }
+    const [finished] = await db.select().from(deliveryEvents);
+    expect(finished).toMatchObject({ status: "sent", attempts: 2, lastError: null, leaseUntil: null });
+    expect(await db.select().from(inbox)).toHaveLength(1);
+    expect((await listSubscriptions(db, CLIENT))[0].id).toBe(sub.id);
+  });
+
+  it("retries a failed send and records an expired final attempt without resending", async () => {
+    await subscribe(db, {
+      clientId: CLIENT, channel: "webpush", scope: "all", leadMinutes: [10], notifyChanges: false,
+      push: { endpoint: "https://push.example.test/fixture", keys: { p256dh: "fixture", auth: "fixture" } },
+    });
+    const launch = withNet(base, "2026-11-01T12:00:00.000Z", { netPrecision: "Second", statusAbbrev: "Go" });
+    await enqueueReminders(db, [launch], Date.parse("2026-11-01T11:51:00Z"));
+    const fail = async () => ({ ok: false, error: "fixture retry" });
+    expect(await processQueue(db, fail)).toEqual({ processed: 1, sent: 0 });
+    expect(await processQueue(db, fail)).toEqual({ processed: 1, sent: 0 });
+    const [event] = await db.select().from(deliveryEvents);
+    expect(event).toMatchObject({ status: "failed", attempts: 2, leaseUntil: null, lastError: "fixture retry" });
+    await db.update(deliveryEvents).set({ status: "processing", attempts: 3, leaseUntil: at("2000-01-01T00:00:00Z") })
+      .where(eq(deliveryEvents.id, event.id));
+    let sent = 0;
+    expect(await processQueue(db, async () => {
+      sent++;
+      return { ok: true };
+    })).toEqual({ processed: 0, sent: 0 });
+    expect(sent).toBe(0);
+    expect((await db.select().from(deliveryEvents))[0]).toMatchObject({
+      status: "failed", attempts: 3, leaseUntil: null, lastError: "delivery attempt expired",
+    });
+    expect(await db.select().from(inbox)).toHaveLength(1);
+  });
+
+  it("keeps a refreshed subscription active when an earlier endpoint reports gone", async () => {
+    const input = {
+      clientId: CLIENT, channel: "webpush" as const, scope: "all" as const, leadMinutes: [10], notifyChanges: false,
+      push: { endpoint: "https://push.example.test/old", keys: { p256dh: "fixture", auth: "fixture" } },
+    };
+    const sub = await subscribe(db, input);
+    const launch = withNet(base, "2026-11-01T12:00:00.000Z", { netPrecision: "Second", statusAbbrev: "Go" });
+    await enqueueReminders(db, [launch], Date.parse("2026-11-01T11:51:00Z"));
+    await processQueue(db, async () => {
+      const refreshed = await subscribe(db, { ...input, push: { ...input.push, endpoint: "https://push.example.test/new" } });
+      expect(refreshed.id).toBe(sub.id);
+      return { ok: false, gone: true };
+    });
+    expect((await listSubscriptions(db, CLIENT))[0].id).toBe(sub.id);
+    expect((await db.select().from(deliveryEvents))[0]).toMatchObject({ status: "skipped", attempts: 1 });
+  });
 });
 
 describe("timezones, countdown and ICS", () => {
@@ -173,6 +279,17 @@ describe("timezones, countdown and ICS", () => {
     expect(ics).toContain("DTSTART:20261101T120000Z");
     expect(ics.split("\r\n").every((line) => Buffer.byteLength(line) <= 75)).toBe(true);
     expect(ics.startsWith("BEGIN:VCALENDAR")).toBe(true);
+  });
+  it("ICS folds before a Unicode scalar and normalizes calendar text line breaks", () => {
+    const name = `${"a".repeat(61)}🪐, Café; Observatoire\rNorth\r\nSouth\nEast`;
+    const launch = withNet(base, "2026-11-01T12:00:00.000Z", { name });
+    const ics = buildIcs([launch], { baseUrl: "https://example.test" });
+    const physical = ics.split("\r\n");
+    expect(physical.every((line) => Buffer.byteLength(line) <= 75)).toBe(true);
+    expect(physical.every((line) => Buffer.from(line).toString("utf8") === line)).toBe(true);
+    expect(ics.replace(/\r\n /g, "")).toContain(
+      `SUMMARY:🚀 ${"a".repeat(61)}🪐\\, Café\\; Observatoire\\nNorth\\nSouth\\nEast\r\n`,
+    );
   });
   it("ICS uses all-day events for coarse precision", () => {
     const ics = buildIcs([withNet(base, "2026-12-01T00:00:00.000Z", { netPrecision: "Month" })], { baseUrl: "x" });

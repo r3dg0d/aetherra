@@ -14,8 +14,12 @@ export function registerProvider(meta: ProviderMetadata, isConfigured: () => boo
 export function recordSuccess(id: string) {
   const e = reg.get(id);
   if (!e) return;
-  e.status = { ...e.status, state: "ok", lastSuccess: new Date().toISOString(), consecutiveFailures: 0 };
-  e.backoffUntil = undefined;
+  // An older in-flight success must not cancel a cooldown from another request.
+  if (e.backoffUntil !== undefined && e.backoffUntil <= Date.now()) e.backoffUntil = undefined;
+  e.status = {
+    ...e.status, state: "ok", lastSuccess: new Date().toISOString(), consecutiveFailures: 0,
+    nextAllowedAt: e.backoffUntil ? new Date(e.backoffUntil).toISOString() : undefined,
+  };
 }
 
 export function recordFailure(id: string, message: string, retryAfterSeconds?: number) {
@@ -24,7 +28,10 @@ export function recordFailure(id: string, message: string, retryAfterSeconds?: n
   const failures = e.status.consecutiveFailures + 1;
   // Circuit breaker: exponential backoff after repeated failures (cap 30 min).
   const backoffSec = retryAfterSeconds ?? (failures >= 3 ? Math.min(1800, 15 * 2 ** (failures - 3)) : 0);
-  e.backoffUntil = backoffSec ? Date.now() + backoffSec * 1000 : undefined;
+  const now = Date.now();
+  // Keep the longest active cooldown, including when older requests complete out of order.
+  const next = Math.max(e.backoffUntil ?? 0, Math.min(8.64e15, now + backoffSec * 1000));
+  e.backoffUntil = next > now ? next : undefined;
   e.status = {
     ...e.status,
     state: failures >= 3 ? "down" : "degraded",

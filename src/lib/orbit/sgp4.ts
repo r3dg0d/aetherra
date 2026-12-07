@@ -51,8 +51,8 @@ export function groundTrack(rec: SatRec, start: Date, minutes: number, stepS = 3
 
 export interface Pass { rise: Date; culmination: Date; set: Date; maxElevationDeg: number; riseAzDeg: number; setAzDeg: number; visible: boolean | null }
 
-/** Pass prediction for an observer by coarse scan (20 s) + bisection refinement of horizon crossings. */
-export function predictPasses(rec: SatRec, obs: { lat: number; lon: number; heightM: number }, start: Date, hours = 48, minElevationDeg = 10, sunAltFn?: (d: Date) => number): Pass[] {
+/** Pass prediction for an observer by coarse scan (20 s) + bisection refinement of crossings of the chosen elevation. */
+export function predictPasses(rec: SatRec, obs: { lat: number; lon: number; heightM: number }, start: Date, hours = 48, minElevationDeg = 10, sunAltFn?: (d: Date) => number, horizonDeg = 0): Pass[] {
   const gd = { latitude: sat.degreesToRadians(obs.lat), longitude: sat.degreesToRadians(obs.lon), height: obs.heightM / 1000 };
   const look = (d: Date) => {
     const pv = sat.propagate(rec, d);
@@ -64,21 +64,23 @@ export function predictPasses(rec: SatRec, obs: { lat: number; lon: number; heig
     for (let i = 0; i < 20; i++) {
       const m = (a + b) / 2; const l = look(new Date(m));
       if (!l) break;
-      if ((l.el > 0) === rising) b = m; else a = m;
+      if ((l.el > horizonDeg) === rising) b = m; else a = m;
     }
     return new Date((a + b) / 2);
   };
   const passes: Pass[] = [];
   const step = 20_000;
   let prev = look(start);
-  let riseT: number | null = prev && prev.el > 0 ? start.getTime() : null;
-  let max = { el: -90, t: 0 };
+  let riseT: number | null = prev && prev.el > horizonDeg ? start.getTime() : null;
+  // If a pass is already in progress, the opening sample may be the
+  // highest part left in this window, including the only point above cutoff.
+  let max = prev && riseT != null ? { el: prev.el, t: riseT } : { el: -90, t: 0 };
   for (let t = start.getTime() + step; t <= start.getTime() + hours * 3600_000; t += step) {
     const l = look(new Date(t));
     if (!l || !prev) { prev = l; continue; }
-    if (prev.el <= 0 && l.el > 0) { riseT = refine(t - step, t, true).getTime(); max = { el: -90, t: 0 }; }
+    if (prev.el <= horizonDeg && l.el > horizonDeg) { riseT = refine(t - step, t, true).getTime(); max = { el: -90, t: 0 }; }
     if (riseT != null && l.el > max.el) max = { el: l.el, t };
-    if (riseT != null && prev.el > 0 && l.el <= 0) {
+    if (riseT != null && prev.el > horizonDeg && l.el <= horizonDeg) {
       const setD = refine(t - step, t, false);
       if (max.el >= minElevationDeg) {
         const rl = look(new Date(riseT)), sl = look(setD);

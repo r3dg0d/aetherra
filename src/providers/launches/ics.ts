@@ -1,20 +1,5 @@
+import { calendarLines, calendarText as esc, calendarUtc as stamp } from "../../lib/calendar-ical";
 import type { NormalizedLaunch } from "./types";
-
-const esc = (s: string) => s.replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r?\n/g, "\\n");
-const stamp = (d: Date) => d.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
-/** RFC 5545 line folding at 75 octets. */
-const fold = (line: string) => {
-  const out: string[] = [];
-  let s = line;
-  while (Buffer.byteLength(s) > 75) {
-    let i = 75;
-    while (Buffer.byteLength(s.slice(0, i)) > 75) i--;
-    out.push(s.slice(0, i));
-    s = " " + s.slice(i);
-  }
-  out.push(s);
-  return out.join("\r\n");
-};
 
 /** ICS feed: times are emitted in UTC ("Z") so every calendar renders them in the viewer's zone. */
 export function buildIcs(launches: NormalizedLaunch[], opts: { baseUrl: string; now?: Date; name?: string }) {
@@ -45,5 +30,5 @@ export function buildIcs(launches: NormalizedLaunch[], opts: { baseUrl: string; 
     );
   }
   lines.push("END:VCALENDAR");
-  return lines.map(fold).join("\r\n") + "\r\n";
+  return calendarLines(lines);
 }

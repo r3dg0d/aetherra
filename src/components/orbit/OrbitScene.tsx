@@ -1,5 +1,5 @@
 "use client";
-import { Suspense, useEffect, useMemo } from "react";
+import { Suspense, useEffect, useLayoutEffect, useMemo } from "react";
 import { Canvas, useThree } from "@react-three/fiber";
 import { OrbitControls, Line, Html } from "@react-three/drei";
 import * as THREE from "three";
@@ -15,17 +15,44 @@ import { useReducedMotion } from "@/lib/useReducedMotion";
 
 export interface SatPoints { pos: Float32Array; colors: Float32Array; count: number }
 
+function satellitePosition(data: SatPoints | null, selected: number | null): [number, number, number] | null {
+  if (!data || selected == null || selected < 0 || selected >= data.count) return null;
+  const i = selected * 3;
+  const point: [number, number, number] = [data.pos[i], data.pos[i + 1], data.pos[i + 2]];
+  return point.every(Number.isFinite) && point.some((v) => v !== 0) ? point : null;
+}
+
 function Sats({ data, selected, onPick }: { data: SatPoints | null; selected: number | null; onPick: (i: number) => void }) {
-  const geo = useMemo(() => new THREE.BufferGeometry(), []);
+  const count = data?.count ?? 0;
+  // Three keeps GL buffers associated with individual BufferAttributes. Do not
+  // replace them on every worker tick: update in place and dispose on resize.
+  const geo = useMemo(() => {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(count * 3), 3).setUsage(THREE.DynamicDrawUsage));
+    geometry.setAttribute("color", new THREE.BufferAttribute(new Float32Array(count * 3), 3).setUsage(THREE.DynamicDrawUsage));
+    return geometry;
+  }, [count]);
   const raycaster = useThree((s) => s.raycaster);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!data) return;
-    geo.setAttribute("position", new THREE.BufferAttribute(data.pos, 3));
-    geo.setAttribute("color", new THREE.BufferAttribute(data.colors, 3));
-    geo.computeBoundingSphere();
+    const positions = geo.getAttribute("position"), colors = geo.getAttribute("color");
+    positions.array.set(data.pos);
+    colors.array.set(data.colors);
+    positions.needsUpdate = true;
+    colors.needsUpdate = true;
+    // Force raycasting to recompute when needed, rather than scanning all
+    // points twice a second even if nobody picks a satellite.
+    // eslint-disable-next-line react-hooks/immutability -- Three owns the imperative geometry.
+    geo.boundingSphere = null;
   }, [data, geo]);
-  useEffect(() => { raycaster.params.Points = { threshold: 0.02 }; }, [raycaster]);
-  const sel = selected != null && data ? new THREE.Vector3(data.pos[selected * 3], data.pos[selected * 3 + 1], data.pos[selected * 3 + 2]) : null;
+  useEffect(() => () => geo.dispose(), [geo]);
+  useEffect(() => {
+    const previous = raycaster.params.Points;
+    // eslint-disable-next-line react-hooks/immutability -- Imperative Three Raycaster, restored on exit.
+    raycaster.params.Points = { threshold: 0.02 };
+    return () => { raycaster.params.Points = previous; };
+  }, [raycaster]);
+  const sel = satellitePosition(data, selected);
   return (
     <>
       <points geometry={geo} onClick={(e) => { e.stopPropagation(); if (e.index != null) onPick(e.index); }} frustumCulled={false}>
@@ -60,7 +87,7 @@ export default function OrbitScene({ data, selected, onPick, orbit, track, label
 }) {
   const q = useQuality();
   const reduced = useReducedMotion();
-  const selPos = selected != null && data ? ([data.pos[selected * 3], data.pos[selected * 3 + 1], data.pos[selected * 3 + 2]] as [number, number, number]) : null;
+  const selPos = satellitePosition(data, selected);
   return (
     <Canvas camera={{ position: typeof window !== "undefined" && window.innerWidth / window.innerHeight < 0.8 ? [0, 2.6, 7.4] : [0, 1.5, 4.2], fov: 45, near: 0.005, far: 3000 }} dpr={q.dpr} gl={{ antialias: q.antialias && !q.bloom }} aria-label="3D view of tracked satellites around Earth">
       <color attach="background" args={["#030409"]} />

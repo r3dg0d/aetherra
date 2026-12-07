@@ -1,8 +1,10 @@
 "use client";
+import Link from "next/link";
 import * as A from "astronomy-engine";
 import { bodyState, riseSet, applyHor, eqjToHorMatrix, constellationAt, type ObserverLoc } from "@/lib/astro/sky";
 import { bvToTemperatureK, starLabel } from "@/lib/astro/catalog";
 import { formatRa, formatDec } from "@/lib/astro/coords";
+import type { DeepSkyTarget } from "@/lib/astro/deep-sky";
 import type { SkySelection } from "./SkyCanvas";
 import { bodyToTarget } from "@/providers/planetary-imagery/targets";
 
@@ -22,7 +24,7 @@ function starRiseSet(ra: number, dec: number, date: Date, obs: ObserverLoc) {
 }
 
 /** Inspection panel. Only properties present in the catalog or computed by the ephemeris are shown. */
-export function InspectPanel({ sel, date, obs, onClose, onImagery }: { sel: SkySelection; date: Date; obs: ObserverLoc; onClose: () => void; onImagery?: (target: string) => void }) {
+export function InspectPanel({ sel, date, obs, onClose, onImagery, onCenterDeepSky }: { sel: SkySelection; date: Date; obs: ObserverLoc; onClose: () => void; onImagery?: (target: string) => void; onCenterDeepSky?: (target: DeepSkyTarget) => void }) {
   if (!sel) return null;
   let title = "", sub = "", rows: React.ReactNode = null, source = "";
   if (sel.kind === "star") {
@@ -65,6 +67,24 @@ export function InspectPanel({ sel, date, obs, onClose, onImagery }: { sel: SkyS
       <Row k="Sets" v={t(rs.set)} />
     </>);
     source = "Astronomy Engine (VSOP87/ELP-based ephemeris), apparent topocentric";
+  } else if (sel.kind === "deep-sky") {
+    const target = sel.target;
+    const h = applyHor(eqjToHorMatrix(date, obs), target.ra, target.dec);
+    title = `${target.id} · ${target.name}`; sub = target.kind;
+    rows = (<>
+      <Row k="RA (J2000)" v={formatRa(target.ra)} />
+      <Row k="Dec (J2000)" v={formatDec(target.dec)} />
+      <Row k="Altitude" v={`${h.alt.toFixed(2)}°`} hint="Geometric, without refraction" />
+      <Row k="Azimuth" v={`${h.az.toFixed(2)}°`} hint="Clockwise from true north" />
+      <p className="mt-2 text-xs">{h.alt > 0 ? "Above the geometric horizon." : "At or below the geometric horizon; not drawn on the chart."}</p>
+      <p className="mt-2 text-xs text-starlight/70">Computed catalog aim point, not observed or a promise of visibility.</p>
+      {h.alt > 0 && onCenterDeepSky && (
+        <button type="button" onClick={() => onCenterDeepSky(target)} className="btn mt-2 min-h-11">Center on chart</button>
+      )}
+      <Link href={`/sky/deep-sky?messier=${target.id}`} className="btn mt-2 min-h-11">Plan this target</Link>
+      <a href={target.source} className="btn mt-2 min-h-11" rel="noreferrer">NASA coordinate reference (online)</a>
+    </>);
+    source = "NASA Science rounded J2000 reference; Astronomy Engine geometric position";
   } else {
     const c = sel.con;
     title = c.name; sub = `Constellation · ${c.id} · genitive ${c.gen}`;
@@ -88,7 +108,7 @@ export function InspectPanel({ sel, date, obs, onClose, onImagery }: { sel: SkyS
           Surface & Mission Imagery{sel.name === "Mars" ? " · rover photos" : ""}
         </button>
       )}
-      <p className="mt-2 text-[10px] text-starlight/40">Source: {source}. Times shown in your browser time zone.</p>
+      <p className="mt-2 text-[10px] text-starlight/40">Source: {source}.{sel.kind !== "deep-sky" && " Times shown in your browser time zone."}</p>
     </aside>
   );
 }

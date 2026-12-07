@@ -1,5 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
-import { collectErrors } from "./helpers";
+import { installOfflineSmokeFixtures, collectErrors } from "./helpers";
+
+test.beforeEach(({ page }) => installOfflineSmokeFixtures(page));
 
 async function openSheet(page: Page, id: string) {
   if (page.viewportSize()!.width >= 768) return;

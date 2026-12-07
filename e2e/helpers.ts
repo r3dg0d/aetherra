@@ -2,6 +2,26 @@ import type { Page } from "@playwright/test";
 
 export const PAGES = ["/?nointro", "/sky", "/earth", "/orbit", "/flights", "/launches", "/ascent", "/status"] as const;
 
+/**
+ * Opt-in deterministic provider boundary for the UI smoke suite. The default
+ * suite keeps its live provider behavior; this never changes application code.
+ */
+export async function installOfflineSmokeFixtures(page: Page) {
+  if (process.env.AETHERRA_E2E_OFFLINE !== "1") return;
+  await page.route("**/api/satellites?**", (route) => route.fulfill({
+    json: { provider: "celestrak", dataClass: "UNAVAILABLE", stale: true, data: [] },
+  }));
+  await page.route("**/api/search?**", async (route) => {
+    const query = new URL(route.request().url()).searchParams.get("q");
+    if (query !== "Kennedy") return route.continue();
+    return route.fulfill({ json: { data: [{
+      type: "place", id: "fixture-kennedy", label: "Kennedy Space Center",
+      href: "/earth?lat=28.57&lon=-80.65&label=Kennedy%20Space%20Center",
+      lat: 28.57, lon: -80.65,
+    }] } });
+  });
+}
+
 /** Benign console noise from third-party libraries (not app errors). */
 const IGNORE = [/THREE\.Clock/i, /GPU stall due to ReadPixels/i, /WebGL.*performance/i, /Download the React DevTools/i];
 
