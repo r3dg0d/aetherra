@@ -2,6 +2,7 @@ import "server-only";
 import path from "node:path";
 import fs from "node:fs";
 import * as schema from "./schema";
+import { migrateDatabase } from "./migrate";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 
 export type Db = PgDatabase<PgQueryResultHKT, typeof schema>;
@@ -14,22 +15,34 @@ async function init(): Promise<{ db: Db; driver: "postgres" | "pglite" }> {
   if (url) {
     const { Pool } = await import("pg");
     const { drizzle } = await import("drizzle-orm/node-postgres");
-    const { migrate } = await import("drizzle-orm/node-postgres/migrator");
     const pool = new Pool({ connectionString: url, max: 5 });
-    const db = drizzle(pool, { schema });
-    await migrate(db, { migrationsFolder });
-    return { db: db as unknown as Db, driver: "postgres" };
+    try {
+      const connection = await pool.connect();
+      try {
+        await migrateDatabase(drizzle(connection, { schema }) as unknown as Db, migrationsFolder);
+      } finally {
+        connection.release();
+      }
+      return { db: drizzle(pool, { schema }) as unknown as Db, driver: "postgres" };
+    } catch (error) {
+      await pool.end().catch(() => {});
+      throw error;
+    }
   }
   // Documented fallback: embedded PGlite (real Postgres compiled to WASM) persisted under .data/.
   const { PGlite } = await import("@electric-sql/pglite");
   const { drizzle } = await import("drizzle-orm/pglite");
-  const { migrate } = await import("drizzle-orm/pglite/migrator");
   const dir = process.env.PGLITE_DIR ?? path.join(process.cwd(), ".data", "pglite");
   if (dir !== "memory://") fs.mkdirSync(dir, { recursive: true });
   const client = new PGlite(dir);
-  const db = drizzle(client, { schema });
-  await migrate(db, { migrationsFolder });
-  return { db: db as unknown as Db, driver: "pglite" };
+  const db = drizzle(client, { schema }) as unknown as Db;
+  try {
+    await migrateDatabase(db, migrationsFolder);
+    return { db, driver: "pglite" };
+  } catch (error) {
+    await client.close().catch(() => {});
+    throw error;
+  }
 }
 
 export function getDb() {

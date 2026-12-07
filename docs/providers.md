@@ -8,7 +8,7 @@ Each adapter registers `ProviderMetadata`: operator, homepage, licence, attribut
 | NASA launch schedule | `nasa.adapter.ts` | links only | Derived from LL2 info URLs; no scraping | none |
 | SpaceX official | `spacex.adapter.ts` | links only | Derived from LL2 info/vid URLs | none |
 | CelesTrak GP | `providers/celestrak/adapter.ts` | PREDICTED | 2 h per group (CelesTrak asks for no more than one download per group per update) | none |
-| OpenSky Network | `providers/opensky/adapter.ts` | LIVE / DELAYED | bbox ≤ 400 sq°, rounded. 15 s anonymous, 6 s with OAuth | optional `OPENSKY_CLIENT_ID/SECRET` (OAuth2 client credentials) |
+| OpenSky Network | `providers/opensky/adapter.ts` | LIVE / DELAYED | bbox ≤ 400 sq° after rounding. 15 s anonymous, 6 s with OAuth. Honors the [provider's quota reset header](https://openskynetwork.github.io/opensky-api/rest.html#api-credits) | optional `OPENSKY_CLIENT_ID/SECRET` (OAuth2 client credentials) |
 | FAA SWIM (SCDS) | `providers/faa/swim.adapter.ts` | **UNAVAILABLE** | Stub: needs an approved SCDS subscription and a JMS/Solace consumer, not implemented | `FAA_SWIM_JMS_URL`, `_USERNAME`, `_PASSWORD`, `_QUEUE` |
 | Overpass API (OSM) | `providers/overpass/adapter.ts` | HISTORICAL | bbox ≤ 0.05 sq°, 24 h cache, 55 s timeout | none (`OVERPASS_URL`) |
 | Nominatim (OSM) | `providers/nominatim/adapter.ts` | HISTORICAL | 1 req/s server-side limiter, 7-day cache | none (`NOMINATIM_URL`) |
@@ -24,9 +24,11 @@ Each adapter registers `ProviderMetadata`: operator, homepage, licence, attribut
 ## Shared HTTP behaviour (`core/http.ts`)
 
 - Timeout per request (AbortController) and a descriptive `User-Agent`.
-- Bounded retries with jittered exponential backoff on 5xx and network errors (other 4xx errors are not retried). On 429/503 the provider backs off for `Retry-After` (or an exponential default).
+- Bounded retries with jittered exponential backoff on 5xx and network errors (other 4xx errors are not retried). HTTP 429 and 503 end the request immediately. Their `Retry-After` can be seconds or an HTTP date, with an exponential fallback for absent or unusable values. An active cooldown also applies to other requests' scheduled retries.
+- Concurrent replies preserve the longest active cooldown. A late success can refresh its data without reopening the provider early. Unread error response bodies are cancelled.
 - Circuit breaker: after repeated failures the provider enters backoff, and calls fail fast until it ends. The state shows on `/status`.
 - `core/cache.ts` coalesces concurrent identical requests and serves stale data on error (`stale: true`).
+- The Overpass route exposes cached street lamp positions with their original timestamp and makes stale responses non-cacheable by clients. Without cached positions it returns the supplied cooldown when available.
 
 ## Adding a provider
 

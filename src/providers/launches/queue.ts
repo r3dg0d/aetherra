@@ -1,4 +1,4 @@
-import { and, eq, inArray, lt } from "drizzle-orm";
+import { and, eq, gte, inArray, lt, or, sql } from "drizzle-orm";
 import type { Db } from "@/server/db/client";
 import { deliveryEvents, inbox, subscriptions } from "@/server/db/schema";
 import type { DetectedChange, NormalizedLaunch } from "./types";
@@ -49,30 +49,68 @@ export async function enqueueReminders(db: Db, upcoming: NormalizedLaunch[], now
 
 export type PushSender = (sub: Sub, payload: { title: string; body: string; url: string; tag: string }) => Promise<{ ok: boolean; gone?: boolean; error?: string }>;
 
+const MAX_ATTEMPTS = 3;
+const expiredClaim = and(eq(deliveryEvents.status, "processing"), lt(deliveryEvents.leaseUntil, sql`now()`));
+const claimable = and(
+  lt(deliveryEvents.attempts, MAX_ATTEMPTS),
+  or(inArray(deliveryEvents.status, ["queued", "failed"]), expiredClaim),
+);
+
 /** Delivery queue worker. Every event lands in the in-app inbox; web-push subscribers also get a push. */
 export async function processQueue(db: Db, sendPush: PushSender | null, opts: { batch?: number } = {}) {
-  const pending = await db.select().from(deliveryEvents).where(and(inArray(deliveryEvents.status, ["queued", "failed"]), lt(deliveryEvents.attempts, 3))).limit(opts.batch ?? 100);
-  let sent = 0;
-  for (const ev of pending) {
+  // A dead worker's final attempt is retained as a terminal failure.
+  await db.update(deliveryEvents).set({ status: "failed", leaseUntil: null, lastError: "delivery attempt expired" })
+    .where(and(expiredClaim, gte(deliveryEvents.attempts, MAX_ATTEMPTS)));
+  const pending = await db.select({ id: deliveryEvents.id, attempts: deliveryEvents.attempts })
+    .from(deliveryEvents).where(claimable).orderBy(deliveryEvents.id).limit(opts.batch ?? 100);
+  let processed = 0, sent = 0;
+  for (const candidate of pending) {
+    const [ev] = await db.update(deliveryEvents).set({
+      status: "processing",
+      attempts: sql`${deliveryEvents.attempts} + 1`,
+      leaseUntil: sql`now() + interval '2 minutes'`,
+    }).where(and(eq(deliveryEvents.id, candidate.id), eq(deliveryEvents.attempts, candidate.attempts), claimable))
+      .returning();
+    if (!ev) continue;
+    processed++;
+
     const [sub] = await db.select().from(subscriptions).where(eq(subscriptions.id, ev.subscriptionId));
-    if (!sub || !sub.active) {
-      await db.update(deliveryEvents).set({ status: "skipped" }).where(eq(deliveryEvents.id, ev.id));
-      continue;
-    }
-    await db.insert(inbox).values({ clientId: sub.clientId, launchId: ev.launchId, kind: ev.kind, title: ev.title, body: ev.body, dedupeKey: `${sub.clientId}|${ev.dedupeKey.split("|").slice(1).join("|")}` }).onConflictDoNothing();
-    let status = "sent", err: string | null = null;
-    if (sub.channel === "webpush") {
-      if (!sendPush) { status = "skipped"; err = "web push not configured (VAPID keys missing)"; }
-      else {
-        const r = await sendPush(sub, { title: ev.title, body: ev.body, url: `/launches/${ev.launchId}`, tag: ev.dedupeKey });
-        if (!r.ok) {
-          status = "failed"; err = r.error ?? "push failed";
-          if (r.gone) { await db.update(subscriptions).set({ active: false }).where(eq(subscriptions.id, sub.id)); status = "skipped"; }
+    let status = "skipped", err: string | null = null, gone = false;
+    if (sub?.active) {
+      await db.insert(inbox).values({ clientId: sub.clientId, launchId: ev.launchId, kind: ev.kind, title: ev.title, body: ev.body, dedupeKey: `${sub.clientId}|${ev.dedupeKey.split("|").slice(1).join("|")}` }).onConflictDoNothing();
+      status = "sent";
+      if (sub.channel === "webpush") {
+        if (!sendPush) {
+          status = "skipped";
+          err = "web push not configured (VAPID keys missing)";
+        } else {
+          const result = await sendPush(sub, { title: ev.title, body: ev.body, url: `/launches/${ev.launchId}`, tag: ev.dedupeKey });
+          if (!result.ok) {
+            gone = result.gone ?? false;
+            status = gone ? "skipped" : "failed";
+            err = result.error ?? "push failed";
+          }
         }
       }
     }
-    await db.update(deliveryEvents).set({ status, attempts: ev.attempts + 1, lastError: err, sentAt: status === "sent" ? new Date() : null }).where(eq(deliveryEvents.id, ev.id));
-    if (status === "sent") sent++;
+    const completed = await db.transaction(async (tx) => {
+      // A reclaimed attempt must not have its state overwritten by a late result.
+      const [updated] = await tx.update(deliveryEvents).set({
+        status, leaseUntil: null, lastError: err, sentAt: status === "sent" ? new Date() : null,
+      }).where(and(eq(deliveryEvents.id, ev.id), eq(deliveryEvents.status, "processing"), eq(deliveryEvents.attempts, ev.attempts)))
+        .returning({ id: deliveryEvents.id });
+      if (updated && gone && sub) {
+        // A subscription refreshed during the send may already have a new endpoint or key.
+        await tx.update(subscriptions).set({ active: false }).where(and(
+          eq(subscriptions.id, sub.id),
+          sql`${subscriptions.endpoint} is not distinct from ${sub.endpoint}`,
+          sql`${subscriptions.p256dh} is not distinct from ${sub.p256dh}`,
+          sql`${subscriptions.auth} is not distinct from ${sub.auth}`,
+        ));
+      }
+      return !!updated;
+    });
+    if (completed && status === "sent") sent++;
   }
-  return { processed: pending.length, sent };
+  return { processed, sent };
 }

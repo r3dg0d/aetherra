@@ -12,7 +12,7 @@ export async function getPushSender(): Promise<PushSender | null> {
   return async (sub, payload) => {
     if (!sub.endpoint || !sub.p256dh || !sub.auth) return { ok: false, gone: true, error: "incomplete subscription" };
     try {
-      await webpush.sendNotification({ endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, JSON.stringify(payload), { TTL: 3600, urgency: "high" });
+      await webpush.sendNotification({ endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, JSON.stringify(payload), { TTL: 3600, urgency: "high", timeout: 30_000 });
       return { ok: true };
     } catch (e) {
       const code = (e as { statusCode?: number }).statusCode;

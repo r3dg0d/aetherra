@@ -1,0 +1,86 @@
+import { expect, test } from "@playwright/test";
+import { horizontalOverflow } from "./helpers";
+
+test("opens notes for a planned target without carrying time or observer coordinates", async ({ page }) => {
+  await page.goto("/sky/deep-sky?messier=M42");
+  await expect(page.getByLabel("Catalog object")).toHaveValue("M42");
+  await page.getByLabel("Time (UTC)").fill("2024-12-03T23:04");
+  await page.getByLabel("Latitude (°)").fill("1.234567");
+  await page.getByLabel("Longitude (°, east positive)").fill("-2.345678");
+  await page.getByRole("button", { name: "Plan this target" }).click();
+  const link = page.getByRole("link", { name: "Write observation note" });
+  await expect(link).toHaveAttribute("href", "/sky/observation-notes?messier=M42");
+  await link.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "Observation notes" })).toBeVisible();
+  await expect(page.getByLabel("Catalog object")).toHaveValue("M42");
+  await expect(page.getByLabel("Observation time (UTC, optional)")).toHaveValue("");
+  await expect(page.getByLabel("Your notes")).toHaveValue("");
+});
+
+test("saves and reopens notes offline only on explicit user action", async ({ page, context, baseURL }) => {
+  const marker = "Unique fixture user-entered observation";
+  const leakingRequests: string[] = [];
+  await page.route("**/*", (route) => {
+    const request = route.request();
+    if (request.url().includes("Unique%20fixture") || request.postData()?.includes(marker)) leakingRequests.push(request.url());
+    return new URL(request.url()).origin === new URL(baseURL!).origin ? route.fallback() : route.abort();
+  });
+  await page.addInitScript(() => {
+    const events: string[] = [];
+    Object.defineProperty(window, "__noteSideEffects", { value: events });
+    Object.defineProperty(navigator, "geolocation", { value: { getCurrentPosition() { events.push("geo"); }, watchPosition() { events.push("geo"); } } });
+    const store = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key: string, value: string) {
+      if (value.includes("Unique fixture user-entered observation")) events.push("storage");
+      return store.call(this, key, value);
+    };
+  });
+  await page.goto("/sky/observation-notes?messier=M42");
+  const notes = page.getByLabel("Your notes");
+  await expect(notes).toBeVisible();
+  expect((await horizontalOverflow(page)).canScroll).toBe(false);
+  await context.setOffline(true);
+  const note = marker + "\n<em>Literal user text, not HTML</em>";
+  await notes.fill(note);
+  await page.getByLabel("Observation time (UTC, optional)").fill("2024-12-03T23:04");
+  let downloads = 0;
+  page.on("download", () => { downloads++; });
+  const save = page.getByRole("button", { name: "Save note as JSON" });
+  await save.focus();
+  expect(downloads).toBe(0);
+  const downloadPromise = page.waitForEvent("download");
+  await page.keyboard.press("Enter");
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe("aetherra-observation-m42.json");
+  const buffers: Buffer[] = [];
+  for await (const chunk of await download.createReadStream()) buffers.push(Buffer.from(chunk));
+  const downloaded = Buffer.concat(buffers);
+  expect(JSON.parse(downloaded.toString())).toEqual({ version: 1, targetId: "M42", utc: "2024-12-03T23:04", notes: note });
+  await notes.fill("Draft that should be preserved");
+  const input = page.getByLabel("Choose a local note file");
+  await input.setInputFiles({ name: "invalid.json", mimeType: "application/json", buffer: Buffer.from('{"version":7}') });
+  await expect(page.getByRole("alert").filter({ hasText: "Unsupported observation note format" })).toBeVisible();
+  await expect(notes).toHaveValue("Draft that should be preserved");
+  await input.setInputFiles({ name: "selected.json", mimeType: "application/json", buffer: downloaded });
+  const open = page.getByRole("button", { name: "Open note and replace draft" });
+  await expect(open).toBeVisible();
+  await expect(notes).toHaveValue("Draft that should be preserved");
+  const keep = page.getByRole("button", { name: "Keep current draft" });
+  await keep.focus();
+  await page.keyboard.press("Enter");
+  await expect(open).toHaveCount(0);
+  await expect(notes).toHaveValue("Draft that should be preserved");
+  await input.setInputFiles({ name: "selected.json", mimeType: "application/json", buffer: downloaded });
+  await expect(open).toBeVisible();
+  await open.focus();
+  await page.keyboard.press("Enter");
+  await expect(notes).toHaveValue(note);
+  await expect(page.locator("em", { hasText: "Literal user text" })).toHaveCount(0);
+  expect(downloads).toBe(1);
+  expect(leakingRequests).toEqual([]);
+  expect(await page.evaluate(() => (window as unknown as { __noteSideEffects: string[] }).__noteSideEffects)).toEqual([]);
+  await context.setOffline(false);
+  await page.reload();
+  await expect(page.getByLabel("Your notes")).toHaveValue("");
+});

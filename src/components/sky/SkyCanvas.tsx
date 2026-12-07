@@ -2,13 +2,14 @@
 import { useEffect, useRef, useState } from "react";
 import { loadConstellations, loadStars, bvToRgb, type Constellation, type StarRow } from "@/lib/astro/catalog";
 import { allBodies, applyHor, eqjToHorMatrix, type BodyState, type ObserverLoc } from "@/lib/astro/sky";
+import { DEEP_SKY_TARGETS, type DeepSkyTarget } from "@/lib/astro/deep-sky";
 import { stereographic, inverseStereographic } from "@/lib/astro/coords";
 import { getSimDate } from "@/lib/store/time";
 import { useView } from "@/lib/store/app";
 
-export type SkySelection = { kind: "star"; star: StarRow } | { kind: "body"; name: BodyState["name"] } | { kind: "constellation"; con: Constellation } | null;
+export type SkySelection = { kind: "star"; star: StarRow } | { kind: "body"; name: BodyState["name"] } | { kind: "constellation"; con: Constellation } | { kind: "deep-sky"; target: DeepSkyTarget } | null;
 
-export interface SkyOptions { lines: boolean; labels: boolean; grid: boolean; daylightStars: boolean; magLimit: number }
+export interface SkyOptions { lines: boolean; labels: boolean; grid: boolean; daylightStars: boolean; deepSky: boolean; magLimit: number }
 
 const BODY_STYLE: Record<string, { color: string; r: number }> = {
   Sun: { color: "#FFE9A8", r: 9 }, Moon: { color: "#E8E6E0", r: 8 }, Mercury: { color: "#C9B8A6", r: 3.2 }, Venus: { color: "#FFF4D6", r: 4.5 },
@@ -23,7 +24,7 @@ export function SkyCanvas({ observer, options, selection, onSelect, focus }: { o
   const view = useRef({ rot: 0, zoom: 1, panX: 0, panY: 0 });
   const hit = useRef<{ x: number; y: number; sel: SkySelection }[]>([]);
   const props = useRef({ observer, options, selection });
-  props.current = { observer, options, selection };
+  useEffect(() => { props.current = { observer, options, selection }; }, [observer, options, selection]);
 
   useEffect(() => { loadStars().then((c) => setStars(c.stars)); loadConstellations().then((c) => setCons(c.constellations)); }, []);
   useEffect(() => {
@@ -123,6 +124,33 @@ export function SkyCanvas({ observer, options, selection, onSelect, focus }: { o
         ctx.fillStyle = "#F4F7FF"; ctx.font = "11px var(--font-sans), sans-serif"; ctx.textAlign = "left"; ctx.fillText(b.name, p.x + st.r + 5, p.y + 4);
         hits.push({ x: p.x, y: p.y, sel: { kind: "body", name: b.name } });
         if (sel?.kind === "body" && sel.name === b.name) { ctx.strokeStyle = "#52BFFF"; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(p.x, p.y, st.r + 8, 0, Math.PI * 2); ctx.stroke(); }
+      }
+      // Catalog aim points are chart annotations, not point sources or modeled visibility.
+      if (opt.deepSky) {
+        for (const target of DEEP_SKY_TARGETS) {
+          const h = applyHor(rot, target.ra, target.dec);
+          if (h.alt <= 0) continue;
+          const p = proj(h.alt, h.az);
+          if (p.x < 0 || p.x > W || p.y < 0 || p.y > H) continue;
+          const selected = sel?.kind === "deep-sky" && sel.target.id === target.id;
+          ctx.strokeStyle = "#FBD073";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(p.x, p.y - 7); ctx.lineTo(p.x + 7, p.y);
+          ctx.lineTo(p.x, p.y + 7); ctx.lineTo(p.x - 7, p.y);
+          ctx.closePath();
+          ctx.stroke();
+          if (selected) {
+            ctx.beginPath(); ctx.arc(p.x, p.y, 13, 0, Math.PI * 2); ctx.stroke();
+          }
+          if (opt.labels || selected) {
+            ctx.fillStyle = "#FBD073";
+            ctx.font = "bold 11px monospace";
+            ctx.textAlign = "left";
+            ctx.fillText(target.id, p.x + 16, p.y + 4);
+          }
+          hits.push({ x: p.x, y: p.y, sel: { kind: "deep-sky", target } });
+        }
       }
       ctx.restore();
       // Horizon & cardinal points

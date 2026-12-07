@@ -25,9 +25,29 @@ Errors use `{ error: string }` with 400/403/404/502. Responses never contain sec
 | `GET /api/notifications` | `clientId` | In-app inbox (newest first) |
 | `POST /api/notifications` | `{ clientId, ids? }` | Marks read |
 | `GET /api/satellites` | `group=stations\|visual\|gps-ops\|galileo\|weather\|noaa\|science\|starlink\|last-30-days` | `data: OMM/GP JSON records` (PREDICTED; propagate client-side) |
-| `GET /api/flights` | `lamin,lomin,lamax,lomax` (≤400 sq°), `mode=demo` | `data: { time, states[], bbox }`. LIVE from OpenSky, or SIMULATED in demo mode. Always includes `swim` status |
-| `GET /api/streetlights` | `s,w,n,e` (≤0.05 sq°) | `data: {id,lat,lon,tags}[]` (HISTORICAL OSM street lamps; not lighting state) |
+| `GET /api/flights` | `lamin,lomin,lamax,lomax` (≤400 sq° after provider rounding), `mode=demo` | OpenSky `LIVE` or `DELAYED` positions in the requested box, or `SIMULATED` tracks only when demo is requested. Always includes `swim` status |
+| `GET /api/streetlights` | `s,w,n,e` (ordered view ≤0.05 sq° after rounding) | `data: {id,lat,lon,lampType}[]` with historic OSM street lamp positions |
 | `GET /api/search` | `q`, `places=0` to skip geocoding | `data: {type,label,sub,href}[]` across launches, sites, satellites and places (Nominatim) |
+
+## `GET /api/flights`
+
+The OpenSky request uses integer-rounded bounds for cache sharing. Invalid
+WGS84 bounds and requests exceeding 400 square degrees after rounding
+return 400 before contacting OpenSky. The returned positions are clipped
+to the requested bounds. `ageSeconds` is the age of the oldest displayed
+position, or of the snapshot when the box is empty. Positions without a
+valid fix timestamp are omitted. A previous successful snapshot can be
+returned as stale during a refresh failure. Without a cached snapshot,
+upstream failures return 502 with `UNAVAILABLE` and a `Retry-After`
+header when a cooldown is known.
+
+## `GET /api/streetlights`
+
+The route returns 400 for an invalid view, including a box that crosses the
+antimeridian. A stale cache hit preserves its original timestamp, sets
+`stale: true`, and uses `Cache-Control: no-store`. If no cached result is
+available, the route returns a 502 `UNAVAILABLE` envelope with an empty data
+array. It includes `Retry-After` when the provider supplies a cooldown.
 
 ## `GET /api/imagery`
 

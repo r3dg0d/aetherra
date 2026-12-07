@@ -9,9 +9,10 @@
     "lint": "eslint",
     "postinstall": "node scripts/copy-cesium.mjs",
     "catalogs": "node scripts/build-catalogs.mjs",
-    "test": "vitest run",
+    "test": "npm run test:worker && vitest run",
+    "test:worker": "node --test test/service-worker.test.mjs",
     "db:generate": "drizzle-kit generate",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "next typegen && tsc --noEmit",
     "screenshots": "node scripts/screenshots.mjs",
     "e2e": "playwright test",
     "screenshots:polish": "node scripts/screenshots-polish.mjs",
@@ -26,7 +27,7 @@
     "astronomy-engine": "^2.1.19",
     "cesium": "^1.140.0",
     "drizzle-orm": "^0.45.4",
-    "next": "16.4.2",
+    "next": "16.5.0",
     "pg": "^8.23.1",
     "postprocessing": "^6.39.5",
     "react": "19.3.0",
@@ -50,7 +51,7 @@
     "@types/web-push": "^3.6.4",
     "drizzle-kit": "^0.31.11",
     "eslint": "^9",
-    "eslint-config-next": "16.4.2",
+    "eslint-config-next": "16.5.0",
     "playwright-core": "^1.64.1",
     "tailwindcss": "^4",
     "tsx": "^4.23.15",
@@ -63,5 +64,8 @@
     "esbuild@0.28.2": true,
     "unrs-resolver@1.12.2": true
   },
-  "license": "MIT"
+  "license": "MIT",
+  "overrides": {
+    "cross-spawn": "7.1.0"
+  }
 }

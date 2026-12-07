@@ -53,9 +53,9 @@
 | Mode | Route | What it does | Primary data |
 |---|---|---|---|
 | **Explore** | `/` | 3D Earth with real day/night, city lights, the Sun and Moon, stars by sidereal time, the ISS and the next-launch countdown | Astronomy Engine, CelesTrak, Launch Library 2 |
-| **Sky** | `/sky` | Planetarium for any observer and time: stars, constellations, planets, rise/set times, inspection panels, planetary imagery galleries | Computed locally; NASA imagery |
+| **Sky** | `/sky` | Planetarium for any observer and time: stars, constellations, planets, rise/set times, inspection panels, planetary imagery galleries, an [offline twilight planner](docs/TWILIGHT-PLANNER.md) and a [bright-star planner](docs/BRIGHT-STAR-PLANNER.md), and a [deep-sky starter catalog](docs/DEEP-SKY-STARTER.md) | Computed locally; NASA imagery |
 | **Earth** | `/earth` | CesiumJS globe with NASA GIBS imagery layers, date scrubbing and split compare, launch sites, streetlights, public webcam directory | NASA GIBS, OpenStreetMap |
-| **Orbit** | `/orbit` | Satellite groups propagated in a Web Worker, orbit lines, ground tracks, satellite search and pass predictions | CelesTrak GP + SGP4 |
+| **Orbit** | `/orbit` | Satellite groups propagated in a Web Worker, orbit lines, ground tracks, satellite search and [offline pass planner](docs/PASS-PLANNER.md) | CelesTrak GP + SGP4 |
 | **Flights** | `/flights` | Live aircraft with interpolated motion, observed vs. predicted tracks and a flight-follow view; clearly labelled simulated demo when no provider is configured | OpenSky Network |
 | **Launches** | `/launches` | Mission Control: upcoming and past launches, countdowns, filters, mission pages, reminders and livestream links | Launch Library 2 |
 | **Ascent** | `/ascent` | Interactive spacecraft launch simulator with realistic orbital mechanics | Simulated |
@@ -111,11 +111,14 @@ The defaults are fine for local use and small demos. For a public deployment, co
 ## Testing
 
 ```bash
-npm run lint && npm run typecheck && npm test   # ESLint, TypeScript, 108 unit tests
-npm run e2e                                     # 112 Playwright tests on desktop, iPhone, Android and iPad viewports
+npm run lint && npm run typecheck && npm test   # ESLint, TypeScript, and unit tests
+npm run test:worker                             # offline service-worker tests; needs only Node
+npm run e2e                                     # Playwright projects: desktop, iPhone, Android, iPad
 npm run screenshots:polish                      # refresh the screenshots used above
 npm run screenshots:imagery
 ```
+
+The Playwright device projects use viewport, touch and user-agent emulation in Chromium, not physical devices or Safari. For a local smoke without upstream data, set `AETHERRA_E2E_OFFLINE=1` with `e2e/app.spec.ts`, `e2e/voice.spec.ts`, and `e2e/pwa.spec.ts`. The app and voice suites then use explicit satellite and Kennedy search fixtures, leaving production behavior and the default test mode unchanged. The PWA smoke checks the manifest and worker on localhost without subscribing to Push.
 
 Unit tests cover coordinate transforms, astronomy against known references, SGP4 against published vectors, flight interpolation, orbital-energy conservation (including a full simulated flight to orbit) and the launch pipeline (change detection, deduplication, reminders, time zones). The e2e suite audits every page for horizontal overflow, console errors and tap-target size, and flies ASCENT to orbit in a real browser.
 

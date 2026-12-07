@@ -1,4 +1,5 @@
 "use client";
+import { useObserver } from "@/lib/store/observer";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
@@ -114,7 +115,7 @@ export function VoicePanel({ open, onClose }: { open: boolean; onClose: () => vo
           break;
         }
         case "tonight": {
-          const obs = useApp.getState().observer;
+          const obs = useObserver.getState().observer;
           const date = new Date(simNow(useTime.getState()));
           const bodies = allBodies(date, obs);
           const sun = bodies[0];

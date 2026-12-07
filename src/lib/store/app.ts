@@ -2,26 +2,10 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { DataClass } from "@/lib/classification";
-import type { ObserverLoc } from "@/lib/astro/sky";
-
-export const OBSERVER_PRESETS: ObserverLoc[] = [
-  { name: "Greenwich, UK", lat: 51.4769, lon: -0.0005, heightM: 46 },
-  { name: "Kennedy Space Center, FL", lat: 28.5729, lon: -80.649, heightM: 3 },
-  { name: "Mauna Kea, HI", lat: 19.8207, lon: -155.4681, heightM: 4207 },
-  { name: "Atacama (ALMA), Chile", lat: -23.0193, lon: -67.7532, heightM: 5058 },
-  { name: "Los Angeles, CA", lat: 34.0522, lon: -118.2437, heightM: 89 },
-  { name: "New York, NY", lat: 40.7128, lon: -74.006, heightM: 10 },
-  { name: "Tokyo, Japan", lat: 35.6762, lon: 139.6503, heightM: 40 },
-  { name: "Sydney, Australia", lat: -33.8688, lon: 151.2093, heightM: 58 },
-  { name: "Reykjavík, Iceland", lat: 64.1466, lon: -21.9426, heightM: 20 },
-  { name: "Nairobi, Kenya", lat: -1.2921, lon: 36.8219, heightM: 1795 },
-];
 
 export type Quality = "low" | "medium" | "high" | "ultra" | "auto";
 
 interface AppState {
-  observer: ObserverLoc;
-  setObserver: (o: ObserverLoc) => void;
   quality: Quality;
   setQuality: (q: Quality) => void;
   reducedMotion: boolean;
@@ -51,9 +35,16 @@ interface AppState {
   setShowClouds: (v: boolean) => void;
 }
 
-export const useApp = create<AppState>()(persist((set, get) => ({
-  observer: OBSERVER_PRESETS[0],
-  setObserver: (observer) => set({ observer }),
+const preferenceKeys = ["quality", "reducedMotion", "showPerf", "clientId", "muted", "volume", "ambient",
+  "uiSounds", "voiceReplies", "voiceRate", "voicePitch", "showClouds"] as const;
+
+const pickPreferences = (value: unknown) => {
+  const state = (value ?? {}) as Partial<AppState>;
+  return Object.fromEntries(preferenceKeys.flatMap((key) =>
+    state[key] === undefined ? [] : [[key, state[key]]])) as Partial<Pick<AppState, typeof preferenceKeys[number]>>;
+};
+
+export const useApp = create<AppState>()(persist<AppState, [], [], ReturnType<typeof pickPreferences>>((set, get) => ({
   quality: "auto",
   setQuality: (quality) => set({ quality }),
   reducedMotion: false,
@@ -85,11 +76,15 @@ export const useApp = create<AppState>()(persist((set, get) => ({
     return id;
   },
 }), {
-  name: "aetherra-app", version: 3, skipHydration: true,
+  name: "aetherra-app", version: 4, skipHydration: true,
+  // Observer data has its own explicitly opted-in key. Never copy a legacy
+  // observer into either memory or the settings snapshot when migrating.
+  partialize: pickPreferences,
+  merge: (persisted, current) => ({ ...current, ...pickPreferences(persisted) }),
   migrate: (persisted, version) => {
-    const p = (persisted ?? {}) as Partial<AppState>;
-    if (version < 3) return { ...p, quality: (p.quality as Quality) ?? "auto", muted: p.muted ?? true, volume: p.volume ?? 0.6, ambient: p.ambient ?? true, uiSounds: p.uiSounds ?? true, showClouds: p.showClouds ?? true, voiceReplies: true, voiceRate: 1, voicePitch: 1 } as AppState;
-    return p as AppState;
+    const p = pickPreferences(persisted);
+    if (version < 3) return { ...p, quality: (p.quality as Quality) ?? "auto", muted: p.muted ?? true, volume: p.volume ?? 0.6, ambient: p.ambient ?? true, uiSounds: p.uiSounds ?? true, showClouds: p.showClouds ?? true, voiceReplies: true, voiceRate: 1, voicePitch: 1 };
+    return p;
   },
 }));
 
